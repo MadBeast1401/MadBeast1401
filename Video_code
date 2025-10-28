@@ -1,0 +1,540 @@
+import requests
+import os
+import numpy as np # Added import for numpy
+from bs4 import BeautifulSoup
+from PIL import Image
+from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips
+import scipy
+from IPython.display import Audio
+import cv2
+import shutil
+import easyocr
+from io import BytesIO
+import threading
+import re
+import time
+from queue import Queue
+import warnings # Import the warnings module
+import sys
+from datetime import datetime
+import psutil
+import pytz
+import subprocess
+
+
+# Filter out the specific UserWarning from PyTorch's DataLoader
+warnings.filterwarnings("ignore", message="'pin_memory' argument is set as true but no accelerator is found, then device pinned memory won't be used.", category=UserWarning)
+skip_first=True
+ist=pytz.timezone("Asia/Kolkata")
+
+destination_path = f"/content/drive/MyDrive/Manhwa/GameAddict"
+
+def get_html_content(url,ch,path):
+    response1 = requests.get(url+str(ch))
+    print(f"{datetime.now(ist)} Chapter:[{ch}] Processing Chapter: {url+str(ch)}")
+    if response1.status_code == 200:
+        html_content = response1.text
+        # print(html_content)
+        return html_content
+    else:
+        print(f"Chapter:[{ch}] Failed to fetch HTML content. Status code: {response1.status_code}")
+        html_content = None
+        return
+
+def parse_html_content(myResponse,ch):
+      html_content = myResponse
+      if html_content:
+          soup = BeautifulSoup(html_content, 'html.parser')
+          img_div=soup.find('div', class_='rdminimal')
+          image_tags = [img for img in img_div.find_all('img')]
+          image_tags = [img for img in image_tags if img]
+          print(f"Chapter:[{ch}] Found {len(image_tags)} image tags with class 'page-break'.")
+          return image_tags
+      else:
+          image_tags = []
+          print(f"{datetime.now(ist)} Chapter:[{ch}] No HTML content to parse.")
+          return image_tags
+
+def extract_urls(image_tags,ch):
+    if image_tags:
+      image_urls = [img.get('src') for img in image_tags if img.get('src')]
+      image_urls = [img for img in image_urls if 'https://kingofshojo.com' in img]
+
+
+      print(f"{datetime.now(ist)} Chapter:[{ch}] Extracted {len(image_urls)} image URLs.")
+      return image_urls
+    else:
+      image_urls = []
+      return image_urls
+
+
+
+def download_images(image_urls,download_dir,ch,tries=0):
+      if not image_urls:
+          print("Chapter:[{ch}] No image URLs found to download.")
+      else:
+          # Create the directory if it doesn't exist
+          for i, url in enumerate(image_urls):
+              try:
+                  url=url.replace("\n", "")
+                  response = requests.get(url, stream=False)
+                  # print(f"Downloading image {url}")
+                  if response.status_code == 200:
+                      # Extract filename from URL or use sequential naming
+                      filename = None
+                      if not filename:
+                          filename = f"{i+1:03d}.webp" # Default if no filename in URL
+                      filepath = os.path.join(download_dir, filename)
+                      with open(filepath, 'wb') as f:
+                          for chunk in response.iter_content(chunk_size=8192):
+                              f.write(chunk)
+
+                # print(f"Downloaded and saved: {filename}")
+                  else:
+                      print(f"Chapter:[{ch}] Failed to download {url}. Status code: {response.status_code}")
+              except Exception as e:
+                  print(f"Chapter:[{ch}] An error occurred while downloading {url}: {e}")
+                  if tries==0:
+                      print(f"{datetime.now(ist)} Chapter:[{ch}] Tries again : "+url)
+                      download_images(image_urls, download_dir, 1)
+
+          print(f"{datetime.now(ist)} Chapter:[{ch}] Image downloaded {len(image_urls)}")
+
+
+def convert_webp_to_png(webp_path, png_path):
+    try:
+        with Image.open(webp_path) as img:
+            img.save(png_path, 'PNG')
+    except FileNotFoundError:
+        print(f"Error: Input file not found at {webp_path}")
+    except Exception as e:
+        print(f"An error occurred during conversion: {e}")
+
+
+
+def join_images_vertically(image_paths, output_path):
+    """
+    Joins multiple images into a single image vertically.
+
+    Args:
+        image_paths (list): A list of paths to the input image files.
+        output_path (str): The desired path for the output combined image file.
+    """
+    if not image_paths:
+        print("No image paths provided to join.")
+        return
+
+    images = []
+    for img_path in image_paths:
+        try:
+            img = Image.open(img_path)
+            print(img.size)
+            if img.size[0] <1400:
+              images.append(img)
+            else:
+              print(f"Image {img.size[0]} is too large. Skipping.")
+        except FileNotFoundError:
+            print(f"Error: Image file not found at {img_path}. Skipping.")
+        except Exception as e:
+            print(f"An error occurred while opening {img_path}: {e}")
+
+    if not images:
+        print("No valid images loaded for joining.")
+        return
+
+    # Determine the dimensions of the combined image
+    widths, heights = zip(*(i.size for i in images))
+    max_width = max(widths)
+    total_height = sum(heights)
+
+    # Create a new blank image with the calculated dimensions
+    new_img = Image.new('RGB', (max_width, total_height))
+
+    # Paste the images onto the new blank image vertically
+    y_offset = 0
+    for img in images:
+        new_img.paste(img, (0, y_offset))
+        y_offset += img.size[1]
+
+    # Save the combined image
+    try:
+        new_img.save(output_path)
+        # print(f"Successfully joined images and saved to {output_path}")
+    except Exception as e:
+            print(f"An error occurred while saving the combined image: {e}")
+
+def remove_webp_files(path):
+    directory_to_clean = path
+# List all files in the directory
+    files_in_directory = os.listdir(directory_to_clean)
+
+# Iterate through the files and remove .png and .webp files
+    for filename in files_in_directory:
+        if filename.lower().endswith(".webp") or filename.lower().endswith(".png"):
+            filepath = os.path.join(directory_to_clean, filename)
+            try:
+                os.remove(filepath)
+                # print(f"Removed: {filename}")
+            except OSError as e:
+                print(f"Error removing {filename}: {e}")
+
+    # print("File cleanup complete.")
+
+
+def remove_png_files(path):
+# Specify the directory to remove
+    directory_to_remove = path+"/png_images"
+# Check if the directory exists before attempting to remove it
+    if os.path.exists(directory_to_remove):
+        try:
+            shutil.rmtree(directory_to_remove)
+            # print(f"Removed directory: {directory_to_remove}")
+        except OSError as e:
+            print(f"Error removing directory {directory_to_remove}: {e}")
+    else:
+        print(f"Directory not found: {directory_to_remove}")
+
+    # print("Directory cleanup complete.")
+
+
+def split_image(image, output_dir, base_filename, max_height=1700):
+    """
+    Splits an image into smaller images if its height exceeds a maximum height.
+
+    Args:
+        image (PIL.Image.Image): The input image object.
+        output_dir (str): The directory to save the split image files.
+        base_filename (str): The base filename for the split images (without extension).
+        max_height (int): The maximum height for each split image.
+
+    Returns:
+        list: A list of paths to the split image files.
+    """
+    width, height = image.size
+
+    if height <= max_height:
+        if height > 200 and "image_001" in base_filename and skip_first:
+            # print(f"    Skipping {base_filename}.png")
+            return []
+        elif height > 200:
+          filepath = os.path.join(output_dir, f"{base_filename}.png")
+          image.save(filepath)
+          return [filepath]
+        else:
+          print(f"    Skipping {base_filename}.png")
+          return []
+
+    split_image_paths = []
+    num_splits = height // max_height + (1 if height % max_height > 0 else 0)
+
+    for i in range(num_splits):
+        top = i * max_height
+        bottom = min((i + 1) * max_height, height)
+        crop_box = (0, top, width, bottom)
+        cropped_img = image.crop(crop_box)
+        if cropped_img.size[1]>200:
+            filename = f"{base_filename}_part{i+1}.png"
+            if (filename== "image_001_part1.png" or filename== "image_001_part2.png") and skip_first:
+                print(f"    Skipping {filename}")
+                continue
+            else:
+                filepath = os.path.join(output_dir, filename)
+                cropped_img.save(filepath)
+                split_image_paths.append(filepath)
+
+    # print(f"Split {base_filename}.png into {num_splits} parts.")
+    return split_image_paths
+
+def create_images(crop_boundaries,height,width,combined_image,path):
+# 1. Create a directory named `cropped_images` within the `path` directory to save the cropped images.
+  cropped_images_dir = path+ "/cropped_images"
+  print(f"crop_boundaries: {crop_boundaries}")
+
+# 2. Iterate through the `crop_boundaries` list, where each element is a tuple `(top_bound, bottom_bound)`.
+  for i, (top_bound, bottom_bound) in enumerate(crop_boundaries):
+    # 3. For each boundary tuple, define the cropping box using the format (left, upper, right, lower)
+    # where left is 0, upper is top_bound, right is the width of the combined image, and lower is bottom_bound.
+    # Ensure the crop box is valid
+      if i==len(crop_boundaries)-1 :
+        return
+      if top_bound < bottom_bound and top_bound >= 0 and bottom_bound <= height:
+          crop_box = (0, top_bound, width, bottom_bound)
+
+        # 4. Use the .crop() method of the combined_image object with the defined cropping box to extract the individual image segment.
+          cropped_image = combined_image.crop(crop_box)
+
+        # 5. Split the cropped image if it's too tall and save the parts
+          base_filename = f"image_{i+1:03d}"
+          split_image_paths = split_image(cropped_image, cropped_images_dir, base_filename)
+
+        # print(f"Processed image {i+1}. Split into {len(split_image_paths)} parts.")
+
+      else:
+          print(f"    Skipping invalid crop boundary for image {i+1}: ({top_bound}, {bottom_bound})")
+
+
+  # print("Cropping, splitting (if needed), and saving of individual image segments complete.")
+
+def get_image_size1(combined_image,path):
+# 1. Get the width and height of the combined_image.
+  width, height = combined_image.size
+
+# 3. Define a threshold for what constitutes a "white" pixel
+  white_threshold = 245 # Adjust this value based on the actual image
+
+# 2. Iterate through the image vertically (row by row) to detect significant horizontal lines or areas of continuous white pixels.
+# 4. Identify the top and bottom pixel coordinates of these white separators.
+  separator_bounds = []
+  in_separator = False
+  separator_start = -1
+
+# Iterate through each row
+  for y in range(height):
+      is_white_row = True
+      # Check if the entire row is white or close to white
+      for x in range(width):
+          pixel = combined_image.getpixel((x, y))
+        # Assuming RGB image
+          if len(pixel) >= 3 and (pixel[0] < white_threshold or pixel[1] < white_threshold or pixel[2] < white_threshold):
+              is_white_row = False
+              break
+
+      if is_white_row and not in_separator:
+        # Found the start of a new separator
+          in_separator = True
+          separator_start = y
+      elif not is_white_row and in_separator:
+        # Found the end of a separator
+          in_separator = False
+          separator_end = y - 1
+          separator_bounds.append((separator_start, separator_end))
+
+# If the image ends with a separator
+  if in_separator:
+      separator_bounds.append((separator_start, height - 1))
+
+  # print(f"Detected {len(separator_bounds)} white separators.")
+  get_image_size2(separator_bounds,height,width,combined_image,path)
+# print(f"Separator bounds: {separator_bounds}") # Uncomment to see the bounds
+
+# def get_image_size1black(combined_image,path):
+# # 1. Get the width and height of the combined_image.
+#   width, height = combined_image.size
+
+# # 3. Define a threshold for what constitutes a "white" pixel
+#   white_threshold = 150 # Adjust this value based on the actual image
+
+# # 2. Iterate through the image vertically (row by row) to detect significant horizontal lines or areas of continuous white pixels.
+# # 4. Identify the top and bottom pixel coordinates of these white separators.
+#   separator_bounds = []
+#   in_separator = False
+#   separator_start = -1
+
+# # Iterate through each row
+#   for y in range(height):
+#       is_white_row = True
+#       # Check if the entire row is white or close to white
+#       for x in range(width):
+#           pixel = combined_image.getpixel((x, y))
+#         # Assuming RGB image
+#           if len(pixel) >= 3 and (pixel[0] < white_threshold and pixel[1] < white_threshold and pixel[2] < white_threshold):
+#           # This pixel is considered black
+#               is_white_row = False
+#               break
+
+#       if is_white_row and not in_separator:
+#         # Found the start of a new separator
+#           in_separator = True
+#           separator_start = y
+#       elif not is_white_row and in_separator:
+#         # Found the end of a separator
+#           in_separator = False
+#           separator_end = y - 1
+#           separator_bounds.append((separator_start, separator_end))
+
+# # If the image ends with a separator
+#   if in_separator:
+#       separator_bounds.append((separator_start, height - 1))
+
+#   # print(f"Detected {len(separator_bounds)} white separators.")
+#   get_image_size2(separator_bounds,height,width,combined_image,path)
+# # print(f"Separator bounds: {separator_bounds}") # Uncomment to see the bounds
+
+
+def get_image_size2(separator_bounds,height,width,combined_image,path):
+# Initialize a list to store the crop boundaries
+  crop_boundaries = []
+
+# Set the initial top boundary for the first image to 0
+  top_bound = 0
+
+# Iterate through the separator_bounds list
+  for separator_start, separator_end in separator_bounds:
+    # Set the bottom boundary of the current image to the separator's start coordinate
+      bottom_bound = separator_start
+    # Store the current image's top and bottom boundaries
+      crop_boundaries.append((top_bound, bottom_bound))
+    # Set the top boundary of the next image to the separator's end coordinate plus one
+      top_bound = separator_end + 1
+
+# After iterating through all separators, set the bottom boundary of the last image to the total height
+  bottom_bound = height
+  crop_boundaries.append((top_bound, bottom_bound))
+
+  # print(f"Determined {len(crop_boundaries)} crop boundaries.")
+  create_images(crop_boundaries,height,width,combined_image,path)
+# print(f"Crop boundaries: {crop_boundaries}") # Uncomment to see the boundaries
+
+def joinImage(path):
+# Assuming 'path' contains the directory where your png files are located
+  png_dir = path + "/png_images" # Directory containing the converted png files
+  output_file = path+"/combined.png" # Output filename
+
+# Generate a list of image paths based on files in the directory
+  image_files = [f for f in os.listdir(png_dir) if f.lower().endswith(".png")]
+  image_files.sort(key=lambda x: int(x.split('.')[0])) # Sort files numerically
+  image_paths_to_join = [os.path.join(png_dir, f) for f in image_files]
+  join_images_vertically(filter_images_by_common_width(image_paths_to_join), output_file)
+  # print("Original")
+  # join_images_vertically(image_paths_to_join, output_file)
+
+
+
+def pngConvert(download_dir,ch):
+  output_dir = download_dir+"/png_images" # Directory to save the converted png files
+  if os.path.exists(download_dir):
+      # print(f"[Chapter:[{ch}] Converting files in: {download_dir}")
+      for filename in os.listdir(download_dir):
+          if filename.lower().endswith(".webp"):
+              if filename.lower().endswith("760.webp"):
+                # print(f"[Chapter:[{ch}] Skipping {filename}")
+                continue
+              webp_path = os.path.join(download_dir, filename)
+              png_filename = filename.lower().replace(".webp", ".png")
+              png_path = os.path.join(output_dir, png_filename)
+              try: # Added try-except block
+                  convert_webp_to_png(webp_path, png_path)
+              except Exception as e:
+                  print(f"[Chapter:[{ch}] Error converting {filename}: {e}")
+      # print(f"[Chapter:[{ch}] Conversion process complete.")
+  else:
+      print(f"[Chapter:[{ch}] Download directory not found: {download_dir}")
+
+def combinedImagesSeparate(path):
+  image_path = path+'/combined.png'
+  print(f"Image path: {image_path}")
+  Image.MAX_IMAGE_PIXELS = 300000000  # increase limit to 300M pixels
+  combined_image = Image.open(image_path)
+  get_image_size1(combined_image,path)
+
+
+from PIL import Image
+from collections import Counter
+
+from PIL import Image
+from collections import Counter
+
+def filter_images_by_common_width(image_paths):
+    width_map = {}
+
+    for path in image_paths:
+        try:
+            with Image.open(path) as img:
+                width, height = img.size
+                width_map[path] = width
+        except Exception as e:
+            print(f"Error reading {path}: {e}")
+
+    # Step 2: Find the most common width
+    width_counter = Counter(width_map.values())
+
+    if not width_counter:
+        return []
+
+    most_common_width = width_counter.most_common(1)[0][0]
+
+    # Step 3: Filter paths that match the most common width
+    matching_paths = [path for path, width in width_map.items() if width == most_common_width]
+
+    return matching_paths
+
+
+
+def makeVideos(ch, url):
+    try:
+        path=(url+str(ch)).split('//')[1].split('/')[1]
+        global title
+        title=path.split('/')[0]
+        # path="/content/drive/MyDrive/Manhwa/"+path
+        img_path=f"{path}/cropped_images/"
+        txt_path=f"{path}/audio/{ch}/"
+        output_file = f"{title}-Chapter-{ch}.mp4"
+
+        # Ensure directories exist to avoid WinError 3
+        os.makedirs(path, exist_ok=True)
+        os.makedirs(f"{path}/png_images", exist_ok=True)
+        os.makedirs(f"{path}/cropped_images", exist_ok=True)
+        os.makedirs(txt_path, exist_ok=True)
+        os.makedirs(f"{txt_path}temp/", exist_ok=True)
+        # extract_urls(parse_html_content(get_html_content(url,ch,path),ch),ch)
+        st1=time.time()
+        download_images(extract_urls(parse_html_content(get_html_content(url,ch,path),ch),ch), path, ch)
+        pngConvert(path,ch)
+        print(f"{datetime.now(ist)} Chapter:[{ch}] PNG conversion done..{time.time() - st1:.2f} seconds; Memory Used {psutil.virtual_memory().used/1e9:2f}")
+        st=time.time()
+        joinImage(path)
+        print(f"{datetime.now(ist)} Chapter:[{ch}] Joined images ended..{time.time() - st:.2f} seconds; Memory Used {psutil.virtual_memory().used/1e9:2f}")
+        print(f"{datetime.now(ist)} Chapter:[{ch}] Image separation started.. Memory Used {psutil.virtual_memory().used/1e9:2f}")
+        st=time.time()
+        combinedImagesSeparate(path)
+        print(f"{datetime.now(ist)} Chapter:[{ch}] Image separation ended..{time.time() - st:.2f} seconds; Memory Used {psutil.virtual_memory().used/1e9:2f}")
+        st=time.time()
+        print(f"{datetime.now(ist)} Chapter:[{ch}] Cleanup started..")
+        remove_webp_files(path)
+        remove_png_files(path)
+        print(f"{datetime.now(ist)} Chapter:[{ch}] Cleanup ended..{time.time() - st:.2f} seconds; Memory Used {psutil.virtual_memory().used/1e9:2f}")
+        print(f"{datetime.now(ist)} Chapter:[{ch}] Ended..{time.time() - st1:.2f} seconds; Memory Used {psutil.virtual_memory().used/1e9:2f}")
+        subprocess.run(["mv", f"{title}", destination_path], check=True, capture_output=True, text=True)
+
+
+    except Exception as e:
+        print(f"Exception failed............................................................................................. {ch}: {e}")
+
+def worker(q, url):
+    while True:
+        ch = q.get()
+        if ch is None:
+            break
+        makeVideos(ch, url)
+        q.task_done()
+
+url = "https://kingofshojo.com/the-reset-life-of-a-game-addict-chapter-"
+start_chapter = 1
+end_chapter = 40
+num_threads = 1
+start=time.time()
+q = Queue()
+threads = []
+
+# Create worker threads
+for i in range(num_threads):
+    t = threading.Thread(target=worker, args=(q, url))
+    t.start()
+    threads.append(t)
+
+# Add chapters to the queue
+for ch in range(start_chapter, end_chapter):
+# for ch in [50]:
+     q.put(ch)
+
+# Wait for all tasks to be completed
+q.join()
+
+# Stop worker threads
+for i in range(num_threads):
+    q.put(None)
+for t in threads:
+    t.join()
+
+
+print(f"Total time taken: {time.time() - start:.2f} seconds")
